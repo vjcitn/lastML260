@@ -13,6 +13,33 @@ lastML260::run_module("cnn-vs-forest")
 lastML260::run_module("esm2-plumbing")
 ```
 
+## What a student needs installed
+
+Four packages, and nothing else. `jsonlite` arrives with `lastML260` itself.
+
+```r
+install.packages(c("learnr", "dslabs", "ranger", "partykit"))
+```
+
+| package | modules | what it is for |
+|---------|---------|----------------|
+| `learnr` | all | runs the tutorials |
+| `dslabs` | 1, 2 | `read_mnist()`, called in both setup chunks |
+| `ranger` | 2, 3 | the forests |
+| `partykit` | 1 | the `ctree` |
+
+Run `dslabs::read_mnist()` once at the console first. It downloads MNIST,
+and because modules 1 and 2 call it in their setup chunks, an uncached
+machine sits at a blank page for a minute or two before the tutorial
+appears, with nothing on screen to say why.
+
+The rest of `Suggests` — `irlba`, `mclust`, `jpeg`, `learnMNIST` — is for
+the `inst/scripts/prep_*.R` rebuilds only, along with `torch` and `coro`,
+which are not declared at all. No tutorial loads any of them: the PCA that
+module 2 attributes to `irlba::prcomp_irlba()` and the CNN that module 3
+attributes to `learnMNIST::run_chm()` were both precomputed into
+`inst/extdata`. Students should not be asked to install `torch`.
+
 ## The modules
 
 | module | minutes | content |
