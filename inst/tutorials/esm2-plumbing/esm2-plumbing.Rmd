@@ -1,0 +1,491 @@
+---
+title: "ESM-2: what it does, and what is in the file"
+output: learnr::tutorial
+runtime: shiny_prerendered
+description: "Module 3 of 3. A 7.8-million-parameter protein language model: masked residues, embeddings, and the safetensors file read in plain R."
+---
+
+```{r setup, include=FALSE}
+library(learnr)
+library(lastML260)
+knitr::opts_chunk$set(echo = FALSE)
+tutorial_options(exercise.diagnostics = FALSE, exercise.timelimit = 300)
+
+e <- lml_data("esm_demo")       # from inst/scripts/prep_esm.R
+AAS <- e$aas
+var <- e$var
+lp <- e$lp                      # 141 positions x 20, log P(aa | rest of protein)
+scan <- e$scan                  # 110 x 20 for insulin
+fam <- e$fam
+emb <- e$emb                    # 30 x 320
+
+# the model files in the local Hugging Face cache, if present
+snap <- tryCatch(hf_model_dir("facebook/esm2_t6_8M_UR50D"), error = function(z) NA_character_)
+st_file <- if (!is.na(snap)) file.path(snap, "model.safetensors") else NA_character_
+have_model <- !is.na(st_file) && file.exists(st_file)
+
+# AUC of a score that should be LOW for pathogenic variants
+auc_low <- function(score, class) {
+  p <- score[class == "pathogenic"]; b <- score[class == "benign"]
+  r <- rank(c(p, b))
+  1 - (sum(r[seq_along(p)]) - length(p) * (length(p) + 1) / 2) / (length(p) * length(b))
+}
+fam_cols <- setNames(hcl.colors(5, "Dark 3"), sort(unique(fam$family)))
+```
+
+## What this module does
+
+The CNN of module 2 had 95,055 parameters. **ESM-2** is a language model
+trained on protein sequences instead of text. The version we use,
+`facebook/esm2_t6_8M_UR50D`, has 7.8 million parameters: about 80 times
+the CNN, and 60 times the stored size.
+
+Two halves:
+
+1. **What it does.** It was trained by masking residues and predicting
+   them, so it can say how plausible any amino acid is at any position.
+   We use that on a protein with hundreds of clinically annotated
+   variants, and we look at its embeddings.
+2. **The plumbing.** Where the model lives on disk, what `config.json`
+   says, and what is inside a `.safetensors` file. We open it with
+   `readBin()` and pull out a weight matrix, in R, with no Python.
+
+Scoring was done once by `inst/scripts/prep_esm.R`, which calls
+`inst/python/esm_score.py` in a separate Python process. **Torch is never
+loaded into R**: on macOS a second OpenMP runtime in one process aborts R.
+
+### Helpers made for you
+
+| name | what it is |
+|------|------------|
+| `e` | everything precomputed; `names(e)` lists it |
+| `AAS` | the 20 amino acid letters, in the column order of every score matrix |
+| `var` | 210 SERPINA1 missense variants: `pos`, `ref`, `alt`, `sig`, `class`, `score` |
+| `lp` | 141 x 20 log-probabilities, rows named by position |
+| `scan` | 110 x 20 for insulin, rows named by the reference residue |
+| `fam`, `emb` | 30 proteins (`family`, `acc`, `len`) and their 320-d embeddings |
+| `auc_low(score, class)` | AUC for a score expected to be low when pathogenic |
+| `st_header(f)`, `st_tensor(f, name)`, `hf_model_dir(repo)` | the plumbing helpers |
+
+```{r helpers, exercise=TRUE}
+names(e)
+e$model
+head(var)
+```
+
+## Masked residue prediction
+
+Hide one residue and ask the model what belongs there, given the rest of
+the protein. The model returns a probability for each of the 20 amino
+acids.
+
+Our protein is **alpha-1-antitrypsin** (SERPINA1, UniProt P01009), 418
+residues. Its best known variant is **PiZ, E366K**, which causes
+alpha-1-antitrypsin deficiency.
+
+```{r piz, exercise=TRUE, fig.width=8, fig.height=4}
+z <- e$pi_z$lp               # 20 log-probabilities at position 366
+par(mar = c(4, 4, 3, 1))
+barplot(exp(z), names.arg = AAS, las = 1, ylab = "P(residue | rest of protein)",
+        main = "position 366, reference E, PiZ substitutes K",
+        col = ifelse(AAS == "E", "steelblue", ifelse(AAS == "K", "firebrick", "grey80")))
+round(sort(exp(z), decreasing = TRUE)[1:5], 3)
+```
+
+The **masked-marginal score** of a substitution is
+
+> log P(alt) − log P(ref)
+
+at the masked position. It is negative when the model finds the
+substitute less plausible than the residue that is there.
+
+```{r score, exercise=TRUE, exercise.lines=10}
+# TO DO: assign piz_score, the masked-marginal score of E -> K at 366.
+# z is on the log scale already, and is named by amino acid.
+z <- e$pi_z$lp
+piz_score   # TO DO: assign a value here
+piz_score
+# and PiS, E288V, a milder deficiency allele
+s <- e$pi_s$lp
+s["V"] - s["E"]
+```
+
+```{r score-solution}
+z <- e$pi_z$lp
+piz_score <- z["K"] - z["E"]
+piz_score
+s <- e$pi_s$lp
+s["V"] - s["E"]
+```
+
+PiZ scores about `r round(e$pi_z$lp["K"] - e$pi_z$lp["E"], 2)`: this
+model finds lysine at 366 just about as plausible as the glutamate that
+is actually there. Hold on to that.
+
+## Does the score track pathogenicity?
+
+The EBI Proteins API annotates SERPINA1 variants with clinical
+significance from ClinVar and others. After keeping only missense
+variants whose reference residue matches the sequence, we have
+`r sum(var$class == "pathogenic")` pathogenic (including likely),
+`r sum(var$class == "benign")` benign, and
+`r sum(var$class == "VUS")` of uncertain significance.
+
+```{r classes, exercise=TRUE}
+table(var$sig)
+table(var$class)
+```
+
+If the score worked, pathogenic variants would sit to the left.
+
+```{r boxes, exercise=TRUE, fig.width=7, fig.height=4}
+par(mar = c(4, 7, 2, 1))
+boxplot(score ~ class, data = var, horizontal = TRUE, las = 1,
+        xlab = "log P(alt) - log P(ref)", ylab = "")
+abline(v = 0, lty = 2, col = "grey40")
+round(tapply(var$score, var$class, median), 2)
+```
+
+```{r auc, exercise=TRUE, exercise.lines=8}
+auc_low(var$score, var$class)
+# how often is the pathogenic variant the less plausible of a random pair?
+# 0.5 is a coin flip; 1.0 would be perfect
+```
+
+The AUC is about `r round(auc_low(var$score, var$class), 2)`. That is
+better than chance and far short of useful.
+
+```{r q-auc}
+question("An AUC near 0.6 on a task where published protein language models reach 0.85 or more. What is the most likely explanation?",
+  answer("The score is computed wrongly", message = "The checks in the next section say otherwise: the model does predict masked residues well above chance."),
+  answer("This is the 8-million-parameter ESM-2; the models that score variants well are the 650M and 3B versions", correct = TRUE),
+  answer("Masked-marginal scoring cannot work in principle", message = "It is the standard approach; it needs a bigger model."),
+  answer("SERPINA1 is an unusually hard protein"),
+  allow_retry = TRUE
+)
+```
+
+### Is the model doing anything at all?
+
+Before blaming capacity, check that the model predicts masked residues
+better than chance. With 20 amino acids, a model that knew nothing would
+be right 5% of the time and give the true residue log-probability
+log(1/20) = `r round(log(1/20), 2)`.
+
+```{r recovery, exercise=TRUE, exercise.lines=14}
+pos <- as.integer(rownames(lp))
+ref <- strsplit(e$serpina1, "")[[1]][pos]
+top1 <- colnames(lp)[max.col(lp)]            # the model's favourite residue
+mean(top1 == ref)                            # recovery; chance is 0.05
+lp_ref <- lp[cbind(seq_along(pos), match(ref, colnames(lp)))]
+mean(lp_ref)                                 # mean log P(true residue)
+exp(-mean(lp_ref))                           # pseudo-perplexity; 20 would be no knowledge
+# how peaked is the prediction, on average?
+pp <- exp(lp) / rowSums(exp(lp))
+mean(-rowSums(pp * log(pp)))                 # entropy in nats; log(20) = 3.0 is flat
+```
+
+So the model is real but weak: it knows something, yet its distribution
+over residues is nearly flat. A score built from differences between two
+nearly equal probabilities carries little signal. **Scale is the
+difference between a model that works here and one that does not.**
+
+## A whole-protein scan
+
+The same call at every position gives a picture of the protein. This is
+insulin (P01308, 110 residues): `r nrow(scan)` positions, scored in
+`r round(e$scan_seconds, 1)` seconds.
+
+```{r heatmap, exercise=TRUE, fig.width=9, fig.height=4.5}
+par(mar = c(4, 4, 2, 1))
+image(seq_len(nrow(scan)), seq_len(20), scan, col = hcl.colors(64, "Blue-Red 3"),
+      xlab = "position in insulin", ylab = "", axes = FALSE,
+      main = "log P(residue | rest of protein)")
+axis(1); axis(2, at = 1:20, labels = AAS, las = 1, cex.axis = 0.6)
+box()
+# mark the reference residue at each position
+points(seq_len(nrow(scan)), match(rownames(scan), AAS), pch = 20, cex = 0.4)
+```
+
+Columns that are dark in one row only are positions the model is
+confident about; flat columns are positions it has no opinion on.
+
+```{r conserved, exercise=TRUE, exercise.lines=12}
+pp <- exp(scan) / rowSums(exp(scan))
+ent <- -rowSums(pp * log(pp))                # one entropy per position
+plot(ent, type = "h", xlab = "position", ylab = "entropy (nats)",
+     ylim = c(0, log(20)))
+abline(h = log(20), lty = 2, col = "grey50")
+# the positions the model is most sure about, with its favourite residue
+i <- order(ent)[1:8]
+data.frame(pos = i, ref = rownames(scan)[i], best = colnames(scan)[max.col(scan)[i]],
+           entropy = round(ent[i], 2))
+```
+
+## Embeddings
+
+Drop the prediction head and keep the last hidden layer, averaged over
+the residues: every protein becomes one vector of 320 numbers. Here are
+30 human proteins from five families.
+
+```{r fam, exercise=TRUE}
+table(fam$family)
+dim(emb)
+round(tapply(fam$len, fam$family, median))
+```
+
+```{r emb-pca, exercise=TRUE, exercise.lines=16, fig.width=7, fig.height=5}
+p <- prcomp(emb)
+par(mar = c(4, 4, 2, 1))
+plot(p$x[, 1], p$x[, 2], col = fam_cols[fam$family], pch = 19, cex = 1.4,
+     xlab = paste0("PC1 (", round(100 * p$sdev[1]^2 / sum(p$sdev^2)), "%)"),
+     ylab = paste0("PC2 (", round(100 * p$sdev[2]^2 / sum(p$sdev^2)), "%)"),
+     main = "ESM-2 embeddings of 30 proteins")
+legend("topright", names(fam_cols), col = fam_cols, pch = 19, bty = "n", cex = 0.8)
+# nearest neighbour by cosine similarity: same family?
+cs <- emb / sqrt(rowSums(emb^2))
+S <- cs %*% t(cs); diag(S) <- -Inf
+mean(fam$family[max.col(S)] == fam$family)
+```
+
+Every protein's nearest neighbour is in its own family, with no labels
+anywhere in the training. But the families also differ in length, so
+check that length is not what we are seeing.
+
+```{r emb-len, exercise=TRUE, exercise.lines=14}
+p <- prcomp(emb)
+round(cor(p$x[, 1:3], fam$len), 2)        # is any early PC just length?
+# the three families with similar lengths, on their own
+sel <- fam$len < 200
+table(fam$family[sel])
+cs <- emb[sel, ] / sqrt(rowSums(emb[sel, ]^2))
+S <- cs %*% t(cs); diag(S) <- -Inf
+mean(fam$family[sel][max.col(S)] == fam$family[sel])
+```
+
+```{r q-emb}
+question("The 8M model's variant scores are near chance, but its embeddings separate families perfectly. How can both be true?",
+  answer("One of the two results must be wrong", message = "Both were checked."),
+  answer("Telling a globin from a kinase is a much coarser distinction than telling one amino acid substitution from another", correct = TRUE),
+  answer("Embeddings come from a different, larger model", message = "Same model, same weights; only the output head differs."),
+  allow_retry = TRUE
+)
+```
+
+## The plumbing: where the model lives
+
+`transformers` downloads models into a cache, by default
+`~/.cache/huggingface/hub`. Each repository gets a directory with three
+parts:
+
+- `blobs/` holds each file once, named by a hash of its contents
+- `refs/main` holds the commit hash of the revision downloaded
+- `snapshots/<commit>/` holds links to the blobs under their real names
+
+```{r cache, exercise=TRUE, exercise.lines=12}
+snap           # the snapshot directory, resolved through refs/main
+basename(snap) # the commit hash: this is what pins a model version
+data.frame(file = basename(dir(snap, full.names = TRUE)),
+           KB = round(file.size(dir(snap, full.names = TRUE)) / 1024, 1))
+```
+
+Pinning that commit is how an analysis stays reproducible: "ESM-2 8M"
+names a repository, not a specific set of weights.
+
+### config.json
+
+The architecture, as data. Everything the code needs to rebuild the
+network before the weights are poured in.
+
+```{r config, exercise=TRUE, exercise.lines=12}
+cfg <- jsonlite::fromJSON(file.path(snap, "config.json"))
+str(cfg[c("num_hidden_layers", "hidden_size", "num_attention_heads",
+          "intermediate_size", "vocab_size", "max_position_embeddings")])
+```
+
+```{r q-config}
+question("The repository is named esm2_t6_8M_UR50D. What do t6 and UR50D refer to?",
+  answer("6 transformer layers, trained on UniRef50", correct = TRUE),
+  answer("6 million parameters, trained for 50 epochs"),
+  answer("torch 6, UniRef 50D embeddings"),
+  allow_retry = TRUE
+)
+```
+
+### The vocabulary
+
+A protein language model's vocabulary is tiny: 20 amino acids plus a few
+special and rare tokens.
+
+```{r vocab, exercise=TRUE}
+v <- readLines(file.path(snap, "vocab.txt"))
+length(v)
+v
+```
+
+### Predicting the parameter count
+
+A transformer layer is attention (four `hidden x hidden` matrices) plus a
+feed-forward pair (`hidden x intermediate` twice), with layer norms.
+
+```{r predict-params, exercise=TRUE, exercise.lines=18}
+cfg <- jsonlite::fromJSON(file.path(snap, "config.json"))
+h <- cfg$hidden_size; i <- cfg$intermediate_size; L <- cfg$num_hidden_layers
+# TO DO: assign per_layer, the weights of ONE layer:
+# attention has 4 matrices of h x h (query, key, value, output), each with h
+# biases; the feed-forward part has h x i and i x h, with i and h biases.
+per_layer   # TO DO: assign a value here
+embeddings <- cfg$vocab_size * h + cfg$max_position_embeddings * h
+c(per_layer = per_layer, all_layers = L * per_layer, embeddings = embeddings,
+  total = L * per_layer + embeddings)
+```
+
+```{r predict-params-solution}
+cfg <- jsonlite::fromJSON(file.path(snap, "config.json"))
+h <- cfg$hidden_size; i <- cfg$intermediate_size; L <- cfg$num_hidden_layers
+per_layer <- 4 * (h * h + h) + (h * i + i) + (i * h + h)
+embeddings <- cfg$vocab_size * h + cfg$max_position_embeddings * h
+c(per_layer = per_layer, all_layers = L * per_layer, embeddings = embeddings,
+  total = L * per_layer + embeddings)
+```
+
+That estimate should land within a few percent of the true count, which
+we read from the weights file next.
+
+## Inside a safetensors file
+
+The weights ship as `model.safetensors`. The format is deliberately
+simple, and has no code in it:
+
+```
+[ 8 bytes: header length n, little-endian unsigned integer ]
+[ n bytes: a JSON header                                   ]
+[ the rest: raw tensor bytes, back to back                 ]
+```
+
+The JSON header maps each tensor name to its `dtype`, its `shape` and
+the byte range it occupies, counted from the end of the header. That is
+all. `lastML260::st_header()` is 20 lines of `readBin()` and
+`jsonlite`; read it with `st_header` at the console.
+
+```{r header, exercise=TRUE, exercise.lines=12}
+h <- st_header(st_file)
+nrow(h)                      # one row per tensor
+attr(h, "header_bytes")      # 8 + the JSON
+head(h, 8)
+table(h$dtype)
+```
+
+```{r total, exercise=TRUE, exercise.lines=14}
+h <- st_header(st_file)
+sum(h$numel)                           # every number in the model
+f32 <- h$dtype == "F32"
+sum(h$numel[f32]) * 4                  # bytes they need at 4 per number
+file.size(st_file)                     # the file
+# the largest tensors
+head(h[order(-h$numel), c("name", "shape", "numel")], 6)
+```
+
+```{r q-bytes}
+question("The F32 tensors account for almost exactly the file size, minus the header. Why is there no compression?",
+  answer("Safetensors compresses, but these weights do not compress", message = "The format does not compress at all."),
+  answer("So that the file can be memory-mapped: a tensor is read straight from disk at a known offset, with no decoding", correct = TRUE),
+  answer("Because the file is already small"),
+  allow_retry = TRUE
+)
+```
+
+### Pulling out one tensor
+
+`st_tensor()` seeks to a tensor's offset and reads its bytes as
+floats. The word embedding matrix has one row per vocabulary token.
+
+```{r tensor, exercise=TRUE, exercise.lines=10}
+W <- st_tensor(st_file, "esm.embeddings.word_embeddings.weight")
+dim(W)                       # 33 tokens x 320 features
+v <- readLines(file.path(snap, "vocab.txt"))
+rownames(W) <- v
+round(W[1:5, 1:6], 3)
+```
+
+### A PCA of the amino acids
+
+The 20 amino acids are rows of that matrix. The model was given no
+chemistry: only sequences. What did it learn about them?
+
+```{r aa-pca, exercise=TRUE, exercise.lines=20, fig.width=7, fig.height=5.5}
+W <- st_tensor(st_file, "esm.embeddings.word_embeddings.weight")
+rownames(W) <- readLines(file.path(snap, "vocab.txt"))
+A <- W[AAS, ]                        # the 20 real amino acids
+p <- prcomp(A)
+grp <- c(A = "hydrophobic", V = "hydrophobic", L = "hydrophobic", I = "hydrophobic",
+         M = "hydrophobic", C = "hydrophobic", F = "aromatic", W = "aromatic",
+         Y = "aromatic", D = "charged -", E = "charged -", K = "charged +",
+         R = "charged +", H = "charged +", S = "polar", T = "polar", N = "polar",
+         Q = "polar", G = "special", P = "special")[AAS]
+cols <- setNames(hcl.colors(length(unique(grp)), "Dark 3"), sort(unique(grp)))
+par(mar = c(4, 4, 2, 1))
+plot(p$x[, 1], p$x[, 2], type = "n", xlab = "PC1", ylab = "PC2",
+     main = "amino acids in ESM-2's embedding")
+text(p$x[, 1], p$x[, 2], AAS, col = cols[grp], font = 2, cex = 1.3)
+legend("topright", names(cols), text.col = cols, bty = "n", cex = 0.8)
+```
+
+The input embedding is only the first of six layers, so do not expect a
+textbook chemistry chart. Try `p$x[, 2:3]`, and try the final layer norm
+instead.
+
+```{r q-chem}
+question("Why is it notable that chemically similar residues sit near each other at all?",
+  answer("The training data included chemical property tables", message = "It did not: only amino acid sequences."),
+  answer("Residues that can substitute for each other appear in similar contexts, and the model groups them because that makes its predictions better", correct = TRUE),
+  answer("PCA puts similar letters together by construction"),
+  allow_retry = TRUE
+)
+```
+
+## The ladder
+
+```{r ladder, exercise=TRUE, exercise.lines=20}
+h <- st_header(st_file)
+data.frame(
+  model = c("k-means centres (MNIST)", "random forest, 500 trees (MNIST)",
+            "CNN (Chinese numerals)", "ESM-2 8M", "ESM-2 650M"),
+  learned_numbers = c(10 * 784, NA, 95055, sum(h$numel), 652e6),
+  megabytes = c(10 * 784 * 8 / 1e6, 152, 95055 * 4 / 1e6,
+                file.size(st_file) / 1e6, 652e6 * 4 / 1e6),
+  trained_in = c("seconds", "23 s", "2-5 min", "days, on many GPUs", "weeks, on many GPUs"))
+```
+
+The last two rows are not something a laptop does. What a laptop does is
+**use** them: `r e$n_positions` masked positions in
+`r round(e$score_seconds, 1)` seconds, 30 embeddings in
+`r round(e$emb_seconds, 1)` seconds.
+
+```{r q-close}
+question("Across all three modules, which claim is best supported?",
+  answer("Bigger models are always worth it", message = "The pixel forest beat the PC forest, and a forest on the CNN embedding matched the CNN."),
+  answer("The costly thing is learning a representation; once one exists, cheap methods ride on it, and a representation that is too small for a task cannot be rescued downstream", correct = TRUE),
+  answer("Random forests are obsolete", message = "A forest on the CNN embedding was the most accurate classifier in module 2."),
+  allow_retry = TRUE
+)
+```
+
+### Run it yourself
+
+If `ESM_PYTHON` points at a Python with torch and transformers, this
+scores a position live. Loading the model takes a few seconds.
+
+```{r live, exercise=TRUE, exercise.lines=14}
+Sys.getenv("ESM_PYTHON")
+if (nzchar(Sys.getenv("ESM_PYTHON"))) {
+  s <- e$serpina1
+  pos <- 366                       # try another position
+  t <- system.time(out <- esm_run("logprobs", list(list(seq = s, pos = pos))))
+  names(out) <- AAS
+  round(sort(out, decreasing = TRUE)[1:5], 2)
+  cat("reference", substring(s, pos, pos), "scored in", round(t["elapsed"], 1), "s\n")
+} else {
+  cat("set ESM_PYTHON to e.g. esm-env/bin/python\n")
+}
+```

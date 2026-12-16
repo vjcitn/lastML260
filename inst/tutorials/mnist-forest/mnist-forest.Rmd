@@ -1,0 +1,266 @@
+---
+title: "MNIST: pixels, PCA, k-means and a random forest"
+output: learnr::tutorial
+runtime: shiny_prerendered
+description: "Module 1 of 3. What we learned about MNIST with simple statistics, and what a random forest adds."
+---
+
+```{r setup, include=FALSE}
+library(learnr)
+library(lastML260)
+knitr::opts_chunk$set(echo = FALSE)
+tutorial_options(exercise.diagnostics = FALSE, exercise.timelimit = 120)
+
+# 60000 training and 10000 test images, 784 pixels each (values 0-255)
+allm <- dslabs::read_mnist()
+# results of inst/scripts/prep_mnist_rf.R, run once on the instructor's laptop
+r <- lml_data("mnist_rf")
+blue_red <- hcl.colors(64, "Blue-Red 3")
+```
+
+## What this module does
+
+Over the last weeks we explored MNIST with simple tools: pixel summaries,
+PCA, k-means and logistic regression on a few PCs (see the `learnMNIST`
+vignette). This module collects those results in one place and adds a
+method we did not try: a **random forest**.
+
+The question running through all three modules is **what each method
+costs**: time to train, time to predict, and how much it has to store.
+We start the table here and finish it with ESM-2 in module 3.
+
+Heavy computations were run once by `inst/scripts/prep_mnist_rf.R` and saved.
+The exercises read those results, and some of them refit small versions
+live so you can time them on your own laptop.
+
+```{r machine, echo=TRUE}
+r$machine
+```
+
+### Helpers made for you
+
+| name | what it is |
+|------|------------|
+| `allm` | `dslabs::read_mnist()`: `allm$train$images` (60000 x 784), `allm$train$labels`, and the same for `test` |
+| `r` | the saved results; `names(r)` lists them |
+| `show_digit(v, main, zlim, col)` | draw a length-784 vector as a 28 x 28 image |
+| `blue_red` | 64 colours, blue (negative) to red (positive) |
+
+```{r helpers, exercise=TRUE}
+names(r)
+dim(allm$train$images)
+table(allm$train$labels)
+```
+
+## Uninformative pixels
+
+A pixel that is 0 in almost every image cannot help tell digits apart.
+The standard deviation of each pixel over the 60,000 training images
+shows where the information can be.
+
+```{r pixsd, exercise=TRUE, fig.width=7, fig.height=3.5}
+par(mfrow = c(1, 2), mar = c(1, 1, 2, 1))
+show_digit(r$pix_mean, "mean")
+show_digit(r$pix_sd, "standard deviation")
+r$sd_cutoffs   # pixels kept at each SD cutoff
+```
+
+The forests below use the `r sum(r$keep)` pixels with SD > 10.
+
+```{r keep, exercise=TRUE, exercise.lines=8, fig.width=4, fig.height=4}
+cutoff <- 10      # try 1, 40, 80
+kept <- r$pix_sd > cutoff
+sum(kept)
+show_digit(kept, paste("SD >", cutoff), zlim = c(0, 1))
+```
+
+## PCA
+
+Each image is a point in 784 dimensions. PCA finds the directions along
+which the images vary most. The first 50 were computed with
+`irlba::prcomp_irlba()` in `r round(r$pca$seconds, 1)` seconds.
+
+```{r pve, exercise=TRUE, fig.width=7, fig.height=3.5}
+pve <- r$pca$pve
+plot(cumsum(pve), type = "b", pch = 20, xlab = "number of PCs",
+     ylab = "fraction of pixel variance", ylim = c(0, 1))
+round(cumsum(pve)[c(5, 10, 20, 50)], 2)
+```
+
+Each PC is a vector of 784 weights, so it can be drawn as an image.
+
+```{r loadings, exercise=TRUE, fig.width=8, fig.height=2}
+par(mfrow = c(1, 5), mar = c(0.5, 0.5, 2, 0.5))
+for (j in 1:5) {
+  w <- r$pca$rotation[, j]
+  show_digit(w, paste0("PC", j), zlim = c(-1, 1) * max(abs(w)), col = blue_red)
+}
+```
+
+The first PCs already separate some digits.
+
+```{r pcplot, exercise=TRUE, fig.width=6, fig.height=6}
+x <- r$pca$x_sample    # first 5000 training images, PCs 1-10
+y <- r$pca$y_sample
+plot(x[, 1], x[, 2], pch = ".", cex = 2, col = hcl.colors(10, "Dark 3")[y + 1],
+     xlab = "PC1", ylab = "PC2")
+legend("topright", legend = 0:9, col = hcl.colors(10, "Dark 3"), pch = 19, ncol = 2)
+```
+
+### Rebuilding an image from k PCs
+
+An image is rebuilt as centre + rotation[, 1:k] %*% scores[1:k].
+
+```{r recon, exercise=TRUE, exercise.lines=14, fig.width=8, fig.height=2}
+i <- 3                         # a test image; try others
+v <- allm$test$images[i, ]
+rot <- r$pca$rotation
+ctr <- r$pca$center
+scores <- drop(crossprod(rot, v - ctr))     # its 50 PC scores
+ks <- c(2, 5, 10, 20, 50)
+par(mfrow = c(1, 6), mar = c(0.5, 0.5, 2, 0.5))
+show_digit(v, "original")
+for (k in ks)
+  show_digit(ctr + rot[, 1:k] %*% scores[1:k], paste("k =", k), zlim = c(0, 255))
+```
+
+## k-means
+
+k-means with 10 clusters does not use the labels. How well do the
+clusters match the digits? *Purity* gives each cluster its most common
+digit and counts how many images that gets right.
+
+```{r kmtab, exercise=TRUE}
+r$kmeans       # 10 clusters on the first k PCs, 5 random starts
+```
+
+With 20 PCs, the cluster centres and their digit content:
+
+```{r kmcenters, exercise=TRUE, fig.width=8, fig.height=1.6}
+par(mfrow = c(1, 10), mar = c(0.5, 0.5, 2, 0.5))
+for (j in 1:10) show_digit(r$km20_centers[j, ], paste("cl", j), zlim = c(0, 255))
+r$km20_tab
+```
+
+```{r q-km}
+question("Purity levels off near 0.58 even with 50 PCs. Which is the best explanation?",
+  answer("PCA with 50 components loses most of the information", message = "50 PCs keep over 80% of the pixel variance."),
+  answer("k-means finds round groups of similar size; several digits share shapes (4/9, 3/5/8), and one digit can be written in several styles", correct = TRUE),
+  answer("10 clusters is too few to describe 10 digits"),
+  allow_retry = TRUE
+)
+```
+
+## A random forest
+
+A **classification tree** splits the images again and again on one pixel
+at a time ("is pixel 350 > 100?") until each leaf is mostly one digit. A
+**random forest** grows many trees, each on a bootstrap sample of the
+images and choosing among a random subset of pixels at each split, then
+takes a vote.
+
+### Try a small one
+
+Fit 50 trees on 5,000 training images and time it. `ranger` uses all
+your cores.
+
+```{r rf-small, exercise=TRUE, exercise.lines=16}
+library(ranger)
+set.seed(1)
+idx <- sample(60000, 5000)
+keep <- r$pix_sd > 10
+d <- data.frame(y = factor(allm$train$labels[idx]),
+                allm$train$images[idx, keep])
+fit_time <- system.time(
+  f <- ranger(y ~ ., data = d, num.trees = 50))
+fit_time
+p <- predict(f, data.frame(allm$test$images[, keep]))$predictions
+mean(p == allm$test$labels)    # test accuracy
+f$prediction.error             # out-of-bag error: an estimate with no test set
+```
+
+Change `5000` and `num.trees`. How does the time grow? How does the accuracy?
+
+### The full forests
+
+The prep script fit two forests of 500 trees on all 60,000 images:
+one on the `r sum(r$keep)` informative pixels, one on 50 PCs.
+
+```{r rf-full, exercise=TRUE}
+f1 <- r$rf_pix
+f2 <- r$rf_pc
+data.frame(input = c("pixels", "50 PCs"),
+           features = c(f1$n_features, f2$n_features),
+           fit_s = c(f1$fit_seconds, f2$fit_seconds),
+           predict_s = c(f1$predict_seconds, f2$predict_seconds),
+           oob_error = c(f1$oob_error, f2$oob_error),
+           test_acc = c(f1$test_acc, f2$test_acc))
+f1$confusion
+```
+
+The pixel forest beats the PC forest: PCA keeps directions of large
+variance, which are not necessarily the ones that separate digits.
+
+### How many trees?
+
+```{r ntrees, exercise=TRUE, fig.width=6, fig.height=3.5}
+a <- r$rf_pix$acc_trees
+plot(a$trees, a$acc, log = "x", type = "b", pch = 20,
+     xlab = "number of trees (log scale)", ylab = "test accuracy")
+a
+```
+
+### Which pixels does the forest use?
+
+*Impurity importance* adds up, over all splits on a pixel, how much the
+split made the leaves purer.
+
+```{r importance, exercise=TRUE, fig.width=7, fig.height=3.5}
+par(mfrow = c(1, 2), mar = c(1, 1, 2, 1))
+show_digit(r$pix_sd, "pixel SD")
+show_digit(r$imp_grid, "forest importance")
+cor(r$pix_sd[r$keep], r$imp_grid[r$keep])
+```
+
+### What it gets wrong
+
+```{r wrong, exercise=TRUE, fig.width=8, fig.height=4}
+w <- r$wrong
+par(mfrow = c(2, 8), mar = c(0.5, 0.5, 2, 0.5))
+for (j in seq_along(w$index))
+  show_digit(w$images[j, ], paste(w$truth[j], "->", w$pred[j]), zlim = c(0, 255))
+```
+
+## What does a forest cost?
+
+A forest has no weights. What it stores is its trees: for every node,
+which pixel to split on, the threshold, and where the two children are.
+
+```{r rf-size, exercise=TRUE}
+f1 <- r$rf_pix
+f1$total_nodes                    # nodes in 500 trees
+summary(f1$nodes_per_tree)
+f1$bytes / 1e6                    # megabytes in memory
+```
+
+Keep these numbers for module 2. For comparison:
+
+```{r ladder, exercise=TRUE}
+data.frame(
+  model = c("k-means centres, 10 x 784", "random forest, 500 trees"),
+  stored_numbers = c(10 * 784, r$rf_pix$total_nodes),
+  train_seconds = c(NA, r$rf_pix$fit_seconds),
+  test_accuracy = c(NA, r$rf_pix$test_acc))
+```
+
+```{r q-cost}
+question("The pixel forest stores about 4.8 million nodes. Which is true?",
+  answer("Like a neural network, all of them are used for every prediction", message = "Each tree sends an image down one path, about log2(nodes per tree) nodes long."),
+  answer("A prediction visits only one root-to-leaf path in each tree, a few hundred nodes in all", correct = TRUE),
+  answer("The forest could be shrunk to a few thousand numbers without losing accuracy", message = "Look at the accuracy with 10 or 20 trees: smaller is possible, but not that small."),
+  allow_retry = TRUE
+)
+```
+
+**Next:** module 2 applies the same forest to the Chinese numerals and
+compares it with the CNN from `run_chm()`.

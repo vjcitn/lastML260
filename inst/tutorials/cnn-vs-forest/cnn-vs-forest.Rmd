@@ -1,0 +1,335 @@
+---
+title: "A CNN and a forest on the same task"
+output: learnr::tutorial
+runtime: shiny_prerendered
+description: "Module 2 of 3. What 95,055 parameters buy on the Chinese numerals, and what they cost."
+---
+
+```{r setup, include=FALSE}
+library(learnr)
+library(lastML260)
+knitr::opts_chunk$set(echo = FALSE)
+tutorial_options(exercise.diagnostics = FALSE, exercise.timelimit = 180)
+
+px  <- lml_data("cn_pixels")     # 15000 images as raw bytes, plus metadata
+cnn <- lml_data("cn_cnn_mps")    # the retrained CNN of run_chm(), with timings
+rf  <- lml_data("cn_rf")         # forests on the same writer split
+cpu <- tryCatch(lml_data("cn_cnn_cpu"), error = function(e) NULL)
+
+labs <- px$labs                  # the 15 characters, in code order
+y    <- px$meta$code
+tr <- px$split == "train"; va <- px$split == "valid"; te <- px$split == "test"
+
+# image i as a 64 x 64 matrix of 0-255, ink high
+cn_img <- function(i, size = 64) {
+  v <- as.integer(if (size == 64) px$px64[i, ] else px$px32[i, ])
+  matrix(v, size)
+}
+show_cn <- function(i, main = "", size = 64) {
+  m <- cn_img(i, size)
+  image(t(m[nrow(m):1, ]), col = gray.colors(64, 1, 0), zlim = c(0, 255),
+        axes = FALSE, main = main, asp = 1)
+  box(col = "grey60")
+}
+```
+
+## What this module does
+
+`learnMNIST::run_chm()` trains a convolutional network on 15,000
+handwritten Chinese numerals, 64 x 64 pixels, 15 characters. The
+`torch-steps` module took that network apart layer by layer. Here we ask
+a different question:
+
+> It has 95,055 parameters and takes minutes to train. A random forest
+> has none and takes seconds. **Is the CNN worth it?**
+
+To answer it fairly, both see exactly the same data and the same split.
+Writers 1-70 train, 71-85 validate, 86-100 test, so the test characters
+are in handwriting neither method has seen.
+
+The CNN was retrained with timings by `inst/scripts/prep_cn_cnn.R`, and
+the forests fit by `inst/scripts/prep_cn_rf.R`.
+
+### Helpers made for you
+
+| name | what it is |
+|------|------------|
+| `px` | `px$px64`, `px$px32` (raw bytes, one row per image), `px$meta`, `px$split`, `px$labs` |
+| `cnn` | the CNN run: `params`, `epoch_seconds`, `valid_acc`, `test_acc`, `confusion`, `embed` (15000 x 128) |
+| `rf` | `rf$rf` (one row per forest), `rf$centroid`, `rf$sd64`, `rf$sd32` |
+| `cpu` | the same CNN trained on the CPU, or `NULL` |
+| `y`, `tr`, `va`, `te`, `labs` | code of each image, the three split masks, the characters |
+| `cn_img(i, size)`, `show_cn(i, main, size)` | one image as a matrix, or drawn |
+
+The 15 characters and the numbers they stand for. Plot titles below use
+the number, because a Chinese glyph in a plot title needs a font that not
+every laptop has.
+
+```{r helpers, exercise=TRUE, fig.width=8, fig.height=2.2}
+table(px$split)
+data.frame(code = 1:15, character = labs, value = px$meta$value[match(1:15, px$meta$code)])
+par(mfrow = c(1, 8), mar = c(0.5, 0.5, 2, 0.5))
+for (i in which(te)[1:8]) show_cn(i, px$meta$value[i])
+```
+
+## Counting the parameters
+
+Every number the network learns lives in one of 14 tensors.
+
+```{r params, exercise=TRUE}
+cnn$params
+sum(cnn$params$n)
+```
+
+A convolution layer with `cout` filters over `cin` input channels and a
+3 x 3 kernel has `cout * cin * 9` weights and `cout` biases, however
+large the image. Batch norm adds two numbers per channel (and keeps two
+more as running statistics, which are not trained).
+
+```{r count, exercise=TRUE, exercise.lines=14}
+# TO DO: assign the weight count of each conv layer, from cout * cin * 9.
+# block1 is 32 filters over 1 channel; block2 64 over 32; block3 128 over 64.
+block1   # TO DO: assign a value here
+block2   # TO DO: assign a value here
+block3   # TO DO: assign a value here
+c(block1, block2, block3)
+# the output layer: one weight per (class, feature) pair, one bias per class
+out_layer <- 15 * 128 + 15
+# biases and batch norm: 2 per channel for the conv bias and batch norm pair
+extras <- 3 * (32 + 64 + 128)
+block1 + block2 + block3 + out_layer + extras
+```
+
+```{r count-solution}
+block1 <- 32 * 1 * 9
+block2 <- 64 * 32 * 9
+block3 <- 128 * 64 * 9
+c(block1, block2, block3)
+out_layer <- 15 * 128 + 15
+extras <- 3 * (32 + 64 + 128)
+block1 + block2 + block3 + out_layer + extras
+```
+
+Most of the parameters are in the last block. That is not where most of
+the *work* is.
+
+## Parameters are not compute
+
+A filter is applied at every position of its input. The multiplications
+for one conv layer are `cout * (H * W) * cin * 9`, where H and W are the
+output size. Max pooling halves the image at each block, so the later
+blocks have more weights but see smaller images.
+
+```{r flops, exercise=TRUE, exercise.lines=16}
+# TO DO: assign mults, the multiply-accumulate count of the three conv
+# layers for ONE image. The output of block1 is 64 x 64 (padding keeps the
+# size; pooling comes after), block2 32 x 32, block3 16 x 16.
+mults   # TO DO: assign a vector of length 3
+data.frame(block = 1:3,
+           weights = cnn$params$n[c(1, 5, 9)],
+           mults = mults,
+           pct_weights = round(100 * cnn$params$n[c(1, 5, 9)] / 92448),
+           pct_mults = round(100 * mults / sum(mults)))
+sum(mults)
+```
+
+```{r flops-solution}
+mults <- c(32 * 64 * 64 * 1 * 9,
+           64 * 32 * 32 * 32 * 9,
+           128 * 16 * 16 * 64 * 9)
+data.frame(block = 1:3,
+           weights = cnn$params$n[c(1, 5, 9)],
+           mults = mults,
+           pct_weights = round(100 * cnn$params$n[c(1, 5, 9)] / 92448),
+           pct_mults = round(100 * mults / sum(mults)))
+sum(mults)
+```
+
+```{r q-flops}
+question("Block 1 holds 0.3% of the conv weights. What share of the multiplications does it do?",
+  answer("about 0.3%, the same share", message = "Weights and work are not proportional: block 1 applies its 288 weights at 4096 positions."),
+  answer("about 3%", correct = TRUE),
+  answer("about 30%"),
+  allow_retry = TRUE
+)
+```
+
+### The whole training run
+
+A backward pass costs roughly twice a forward pass, so one image in one
+epoch is about three forward passes.
+
+```{r train-flops, exercise=TRUE, exercise.lines=12}
+per_image <- 38.9e6          # multiply-accumulates, from the exercise above
+images <- cnn$n_train        # training images
+epochs <- cnn$epochs
+total_macs <- 3 * per_image * images * epochs
+total_macs                   # about 18 trillion
+sum(cnn$epoch_seconds)       # seconds it actually took
+total_macs * 2 / sum(cnn$epoch_seconds) / 1e9   # effective GFLOP/s
+```
+
+## The forest on the same task
+
+Now fit a forest to the raw pixels of the same training writers. The
+64 x 64 images have wide blank margins, so pixels with almost no ink are
+dropped, exactly as with MNIST.
+
+```{r rf-sd, exercise=TRUE, fig.width=7, fig.height=3.5}
+par(mfrow = c(1, 2), mar = c(1, 1, 2, 1))
+for (nm in c("sd64", "sd32")) {
+  s <- rf[[nm]]
+  k <- sqrt(length(s))
+  m <- matrix(s, k)
+  image(t(m[k:1, ]), col = gray.colors(64, 1, 0), axes = FALSE, asp = 1,
+        main = paste(nm, ":", sum(s > 10), "pixels kept"))
+}
+```
+
+```{r rf-res, exercise=TRUE}
+rf$rf
+```
+
+The forest on raw pixels reaches
+`r round(100 * rf$rf$test_acc[1])`% on unseen writers. The CNN reaches
+`r round(100 * cnn$test_acc)`%.
+
+```{r q-why}
+question("Why does the forest do so much worse here than on MNIST, where it got 97%?",
+  answer("There are 15 classes instead of 10", message = "A small part of it, but not a factor like this."),
+  answer("A tree splits on single pixels, so it learns where ink is, not what shape it makes; different writers put the same stroke in different places", correct = TRUE),
+  answer("15,000 images are too few for any method", message = "The CNN learns from the same 10,500 training images."),
+  answer("The images are 64 x 64 rather than 28 x 28", message = "Shrinking to 32 x 32 helps a little, as the table shows, but does not close the gap."),
+  allow_retry = TRUE
+)
+```
+
+MNIST digits are size-normalised and centred by construction. These
+characters are not, and a convolution applies the same filter everywhere,
+so it does not care where the stroke sits. A tree asks about a fixed
+pixel.
+
+### Try it yourself
+
+A small forest on the 32 x 32 pixels, live. Starts in about 10 seconds.
+
+```{r rf-live, exercise=TRUE, exercise.lines=16}
+library(ranger)
+set.seed(1)
+x32 <- matrix(as.integer(px$px32), nrow(px$px32)) * 1.0
+keep <- rf$sd32 > 10
+d <- data.frame(y = factor(y[tr]), x32[tr, keep])
+system.time(f <- ranger(y ~ ., data = d, num.trees = 100))
+p <- predict(f, data.frame(x32[te, keep]))$predictions
+mean(p == y[te])             # test accuracy, unseen writers
+mean(predict(f, data.frame(x32[va, keep]))$predictions == y[va])  # valid writers
+```
+
+## The embedding is the expensive part
+
+The CNN's last layer is a plain linear map of 128 features. Those
+features, the **embedding**, are what the 95,055 parameters really
+produce. Give the *forest* those 128 features instead of pixels.
+
+```{r rf-emb, exercise=TRUE}
+rf$rf[, c("input", "features", "fit_seconds", "test_acc")]
+```
+
+A forest on the embedding matches, even slightly beats, the CNN's own
+output layer, and it fits in a couple of seconds. The same holds for a
+classifier with no fitting at all, nearest centroid:
+
+```{r centroid, exercise=TRUE}
+rf$centroid
+```
+
+```{r q-emb}
+question("A forest on the CNN embedding gets 96% while a forest on pixels gets 56%. What does that say?",
+  answer("Forests are better than CNNs after all", message = "The forest needs the CNN's features to get there."),
+  answer("The hard part is learning a representation in which the classes are simple; once it exists, almost any classifier works", correct = TRUE),
+  answer("The CNN's output layer is badly trained", message = "It is within a point of the forest on the same features."),
+  allow_retry = TRUE
+)
+```
+
+### A picture of the two representations
+
+PCA of the pixels and of the embedding, for the test writers.
+
+```{r emb-pca, exercise=TRUE, exercise.lines=20, fig.width=8, fig.height=4.2}
+x32 <- matrix(as.integer(px$px32), nrow(px$px32)) * 1.0
+cols <- hcl.colors(15, "Dark 3")
+par(mfrow = c(1, 2), mar = c(4, 4, 2, 1))
+for (nm in c("pixels", "embedding")) {
+  x <- if (nm == "pixels") x32[te, ] else cnn$embed[te, ]
+  p <- prcomp(x, center = TRUE, scale. = FALSE)
+  plot(p$x[, 1], p$x[, 2], col = cols[y[te]], pch = 20, cex = 0.5,
+       xlab = "PC1", ylab = "PC2",
+       main = paste0(nm, ": PC1-2 = ",
+                     round(100 * sum(p$sdev[1:2]^2) / sum(p$sdev^2)), "% of variance"))
+}
+```
+
+## Training curves and devices
+
+The CNN was trained for 15 epochs; the weights kept are those of the
+epoch with the lowest validation loss.
+
+```{r curves, exercise=TRUE, fig.width=7, fig.height=3.5}
+par(mfrow = c(1, 2), mar = c(4, 4, 2, 1))
+plot(cnn$valid_loss, type = "b", pch = 20, xlab = "epoch", ylab = "validation loss")
+abline(v = cnn$best_epoch, col = "red", lty = 2)
+plot(cnn$valid_acc, type = "b", pch = 20, xlab = "epoch", ylab = "validation accuracy")
+abline(v = cnn$best_epoch, col = "red", lty = 2)
+c(best_epoch = cnn$best_epoch, test_acc = cnn$test_acc)
+```
+
+The curve is not monotone: epochs 7, 8 and 11 are much worse than the
+ones before them. With 10,500 images and batches of 64, one epoch is
+only 164 steps, and Adam can overshoot.
+
+```{r devices, exercise=TRUE}
+d <- data.frame(device = cnn$device, seconds_per_epoch = mean(cnn$epoch_seconds),
+                total_seconds = sum(cnn$epoch_seconds), test_acc = cnn$test_acc)
+if (!is.null(cpu))
+  d <- rbind(d, data.frame(device = cpu$device, seconds_per_epoch = mean(cpu$epoch_seconds),
+                           total_seconds = sum(cpu$epoch_seconds), test_acc = cpu$test_acc))
+d
+```
+
+The two runs used the same code and the same seed, but random numbers are
+drawn differently on the GPU, so they are two independent training runs.
+Their test accuracies differ by about two points, which is roughly the
+run-to-run variation here. Read the accuracy column as "about 93-95%",
+not as a difference between the devices.
+
+```{r q-device}
+question("The GPU (mps) is only about twice as fast per epoch as 10 CPU cores here. Why so little?",
+  answer("R's torch does not really use the GPU", message = "It does; the tensors are on the mps device."),
+  answer("The network and the images are small, so each step spends much of its time on overhead rather than arithmetic", correct = TRUE),
+  answer("Apple GPUs are slower than Apple CPUs"),
+  allow_retry = TRUE
+)
+```
+
+## The cost table so far
+
+```{r table, exercise=TRUE, exercise.lines=18}
+data.frame(
+  method = c("forest, CN pixels", "forest, CN embedding", "CNN (run_chm)"),
+  learned_numbers = c(NA, NA, sum(cnn$params$n)),
+  stored_nodes = c(rf$rf$total_nodes[1], rf$rf$total_nodes[3], NA),
+  MB = c(rf$rf$MB[1], rf$rf$MB[3], sum(cnn$params$n) * 4 / 1e6),
+  train_seconds = c(rf$rf$fit_seconds[1], rf$rf$fit_seconds[3], sum(cnn$epoch_seconds)),
+  test_acc = c(rf$rf$test_acc[1], rf$rf$test_acc[3], cnn$test_acc))
+```
+
+Two lessons to carry into module 3:
+
+- The CNN stores **less** than the forest (380 KB against 96 MB) and
+  predicts faster, but costs far more to train.
+- What training buys is the representation. Everything downstream is
+  cheap.
+
+**Next:** module 3 goes up another two orders of magnitude, to a protein
+language model with 7.8 million parameters, and opens the file it ships in.
