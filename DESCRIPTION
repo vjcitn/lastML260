@@ -16,6 +16,6 @@ Description: Three learnr modules for a 60-70 minute closing session.
     the vocabulary and the safetensors file format, read in plain R.
 Depends: R (>= 4.1.0)
 Imports: jsonlite, utils, stats, graphics, grDevices
-Suggests: learnr, dslabs, ranger, irlba, mclust, learnMNIST, jpeg
+Suggests: learnr, dslabs, ranger, irlba, mclust, learnMNIST, jpeg, partykit
 License: Artistic-2.0
 Encoding: UTF-8

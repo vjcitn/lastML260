@@ -2,7 +2,7 @@
 title: "ESM-2: what it does, and what is in the file"
 output: learnr::tutorial
 runtime: shiny_prerendered
-description: "Module 3 of 3. A 7.8-million-parameter protein language model: masked residues, embeddings, and the safetensors file read in plain R."
+description: "Module 4 of 4. A 7.8-million-parameter protein language model: masked residues, embeddings, and the safetensors file read in plain R."
 ---
 
 ```{r setup, include=FALSE}
@@ -35,7 +35,7 @@ fam_cols <- setNames(hcl.colors(5, "Dark 3"), sort(unique(fam$family)))
 
 ## What this module does
 
-The CNN of module 2 had 95,055 parameters. **ESM-2** is a language model
+The CNN of module 3 had 95,055 parameters. **ESM-2** is a language model
 trained on protein sequences instead of text. The version we use,
 `facebook/esm2_t6_8M_UR50D`, has 7.8 million parameters: about 80 times
 the CNN, and 60 times the stored size.
@@ -535,7 +535,7 @@ The last two rows are not something a laptop does. What a laptop does is
 question("Across all three modules, which claim is best supported?",
   answer("Bigger models are always worth it", message = "The pixel forest beat the PC forest, and a forest on the CNN embedding matched the CNN."),
   answer("The costly thing is learning a representation; once one exists, cheap methods ride on it, and a representation that is too small for a task cannot be rescued downstream", correct = TRUE),
-  answer("Random forests are obsolete", message = "A forest on the CNN embedding was the most accurate classifier in module 2."),
+  answer("Random forests are obsolete", message = "A forest on the CNN embedding was the most accurate classifier in module 3."),
   allow_retry = TRUE
 )
 ```

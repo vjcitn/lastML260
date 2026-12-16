@@ -1,0 +1,417 @@
+---
+title: "How the data move"
+output: learnr::tutorial
+runtime: shiny_prerendered
+description: "Module 1 of 4. Diagrams, not results: how a forest, a CNN and a transformer each build a classifier and choose its parameters."
+---
+
+```{r setup, include=FALSE}
+library(learnr)
+library(lastML260)
+library(partykit)
+knitr::opts_chunk$set(echo = FALSE)
+tutorial_options(exercise.diagnostics = FALSE, exercise.timelimit = 120)
+
+allm <- dslabs::read_mnist()
+r <- lml_data("mnist_rf")
+
+# A two-class problem small enough to grow a readable tree: 3 against 8.
+# Fitting takes under a second, so it is done here rather than precomputed.
+i38 <- which(allm$train$labels %in% c(3, 8))[1:1500]
+X38 <- allm$train$images[i38, r$keep]
+colnames(X38) <- paste0("p", which(r$keep))
+y38 <- factor(allm$train$labels[i38])
+ct <- ctree(y38 ~ ., data = data.frame(y38 = y38, X38),
+            control = ctree_control(maxdepth = 3))
+
+ct_pix <- as.integer(sub("p", "", unlist(nodeapply(ct, ids = nodeids(ct),
+  function(n) if (is.null(n$split)) NULL else colnames(X38)[n$split$varid - 1]))))
+
+j38 <- which(allm$test$labels %in% c(3, 8))
+Xt38 <- allm$test$images[j38, r$keep]
+colnames(Xt38) <- colnames(X38)
+ct_acc <- mean(predict(ct, data.frame(Xt38)) == allm$test$labels[j38])
+
+# what the root split alone would get, and where the chosen pixels sit
+ct_root <- mean(ifelse(X38[, paste0("p", ct_pix[1])] > 0, 8, 3) ==
+                as.integer(as.character(y38)))
+ct_row <- (ct_pix - 1) %/% 28 + 1
+ct_col <- (ct_pix - 1) %% 28 + 1
+
+# mean 8 minus mean 3: where the two digits differ
+diff38 <- colMeans(allm$train$images[allm$train$labels == 8, ]) -
+          colMeans(allm$train$images[allm$train$labels == 3, ])
+```
+
+## Before any code
+
+The next three modules fit classifiers: a random forest on MNIST, a
+convolutional network on Chinese numerals, a protein language model on
+amino acid sequences. They look like three unrelated subjects.
+
+They are not. In each one we have an **outcome of interest** $y$ and a
+**predictor vector** $x$, and we are looking for a function $f$ such that
+$f(x)$ is close to $y$ — that is, such that some discrepancy between $y$
+and $f(x)$ is small, averaged over the data in hand.
+
+Where $y$ is numerical that discrepancy is literally a norm,
+$\lVert y - f(x) \rVert$. All three of our outcomes are categorical
+instead, so $f$ returns a probability for each class and the discrepancy
+is the cross-entropy $-\log f(x)_y$ — the penalty for the probability
+assigned to the class that actually occurred. The aim is unchanged; only
+the choice of "small in a specific way" differs.
+
+So the whole session is one problem asked three times. What differs is
+(a) the shape $f$ is allowed to take, and (b) how its parameters are
+driven towards a small discrepancy. There are almost no results in this
+module and very little code — mostly diagrams. Every chunk is runnable if
+you want to change a number and redraw.
+
+```{r frame, exercise=TRUE, fig.width=9, fig.height=5}
+dg_frame()
+```
+
+Hold on to the two questions:
+
+- **(a) What is the function, and which part of the input does it look
+  at?** A classifier never looks at everything at once. It examines small
+  pieces and combines them. *Which* pieces, and *who decides*, is where
+  the three methods part company.
+- **(b) How are the parameters chosen?** Here there is a sharper divide
+  than you might expect, and it does not run where people usually put it.
+
+### Vocabulary
+
+| term | meaning | MNIST | Chinese numerals | ESM-2 |
+|------|---------|-------|------------------|-------|
+| outcome $y$ | what we want predicted | the digit, 10 classes | the numeral, 15 classes | the masked residue, 20 classes |
+| predictor vector $x$ | one example, as numbers | 784 pixel values | a 64x64 image | the rest of the sequence |
+| $f$ | the function we are looking for | 500 voting trees | 95,055 weights | 7,841,868 weights |
+| parameters $\theta$ | the numbers fitting chooses | splits and thresholds | filter and layer weights | attention and feed-forward weights |
+| discrepancy | how wrong $f(x)$ is | misclassification | cross-entropy | cross-entropy |
+
+## One tree
+
+Start with the simplest thing that still deserves the name. A decision
+tree asks a sequence of questions, each about **one feature**, each
+compared with **one threshold**.
+
+```{r treeschem, exercise=TRUE, fig.width=9, fig.height=5.4}
+dg_tree(path = c(TRUE, FALSE))
+```
+
+Notice what the parameters are. There is no coefficient anywhere. The
+parameters *are* the tree: which pixel each node asks about, what the
+threshold is, and what the leaves predict. The structure and the
+parameters are the same thing — which is not true of the other two
+methods, where the structure is fixed in advance and only numbers move.
+
+### A real one
+
+`partykit::ctree` grows a **conditional inference tree**. At each node it
+runs a significance test for every candidate feature against the
+response, takes the most significant one (with a multiplicity correction),
+and splits there. The older CART rule instead picks whatever split most
+reduces impurity, which quietly favours features with many distinct
+values. `ctree` stops when nothing is significant, so it does not need
+pruning.
+
+We grow one on a deliberately easy problem — **3 against 8** — at depth 3,
+using `r format(nrow(X38), big.mark = ",")` training images.
+
+```{r ctfit, exercise=TRUE}
+ct
+```
+
+```{r ctplot, exercise=TRUE, fig.width=10, fig.height=6}
+plot(ct, gp = gpar(fontsize = 8))
+```
+
+It used **`r length(ct_pix)` pixels**. On the
+`r format(length(j38), big.mark = ",")` test images of 3s and 8s it gets
+**`r sprintf("%.1f%%", 100 * ct_acc)`** right.
+
+Look at the root. The threshold is **0**, so the very first question is not
+"how dark is this pixel" but simply *is there any ink at pixel
+`r ct_pix[1]` at all?* Answering only that, and guessing 8 for yes and 3
+for no, already gets `r sprintf("%.1f%%", 100 * ct_root)` of the training
+images right. One pixel, one bit.
+
+Seven numbers out of 784. Where are they?
+
+```{r ctpix, exercise=TRUE, fig.width=5.2, fig.height=5.4}
+dg_tree_pixels(diff38, ct_pix)
+```
+
+Red is where the average 8 has ink and the average 3 has none; blue is the
+reverse. All seven pixels fall in rows
+`r min(ct_row)`-`r max(ct_row)` and columns
+`r min(ct_col)`-`r max(ct_col)` — a band three rows deep, just below the
+middle and to the left. Six of them sit almost on top of one another in
+the dark red patch, which is exactly where an 8 closes its lower loop and
+a 3 stays open.
+
+That is the honest answer to "what does a tree look at". **One pixel at a
+time, and very few of them.** It is also why a single tree is brittle: nudge
+the training set and a different pixel wins the first test.
+
+```{r q-tree}
+question("The tree reached 94% using 7 of 522 pixels. What does that mainly tell us?",
+  answer("Most pixels carry no information about 3 versus 8", message = "Many pixels near those 7 are nearly as good - they are highly correlated, so the tree only needs one of them."),
+  answer("3 and 8 differ in a small, consistent region, and the tree only needs one pixel from it", correct = TRUE),
+  answer("A depth-3 tree is enough for MNIST in general", message = "This was a 2-class problem. All ten digits at once is much harder - module 2 needs 500 trees."),
+  allow_retry = TRUE
+)
+```
+
+## From one tree to a forest
+
+A single tree is unstable. The fix is not a better tree; it is **many
+deliberately weakened trees**, averaged.
+
+Weakening them is done by withholding data, and a forest withholds data
+in four different ways that are easy to run together. They are worth
+keeping apart.
+
+```{r ffit, exercise=TRUE, fig.width=11.5, fig.height=5.6}
+dg_forest_fit(seed = 7)
+```
+
+The distinction in that last line matters for how you read importance
+scores:
+
+- **`mtry`** restricts the candidates *before* a split is chosen. Its
+  purpose is not to measure anything. It stops one dominant pixel from
+  winning the first split in every tree, which would make all the trees
+  nearly identical and defeat the averaging.
+- **Permutation importance** destroys one feature's signal *after* the
+  forest is grown and measures how much accuracy falls. That is an
+  ablation in the usual sense.
+
+Because of `mtry`, a feature can look unimportant simply because a
+correlated neighbour kept getting picked instead. The 7 pixels above all
+sit in one small patch; in a forest, their importance is shared out among
+the whole patch.
+
+```{r fpred, exercise=TRUE, fig.width=9, fig.height=5}
+dg_forest_pred()
+```
+
+Out-of-bag error is the part worth stealing for your own work.
+
+Normally an honest accuracy estimate costs you data: you set aside a test
+set, and those rows never contribute to the fit. A forest avoids that
+bill, because **the holding-out happens per tree rather than per dataset**.
+
+Each tree is grown on a bootstrap sample that misses about 37% of the
+rows — and a different 37% every time. So for any given row, roughly a
+third of the trees never saw it. Let only those trees vote on it, and
+their verdict is honest for that row. Average over all the rows and you
+have the out-of-bag error.
+
+Nothing was withheld from the *forest*: every row helped grow about
+two-thirds of the trees. Yet every row still got a prediction from trees
+that had never seen it. Something is held out at each step, just never
+the same thing twice.
+
+```{r q-oob}
+question("Why is the out-of-bag estimate roughly honest, even though every row was used in training?",
+  answer("Each row is predicted only by the trees that did not see it", correct = TRUE),
+  answer("Because the forest has many trees, the bias averages away"),
+  answer("Bootstrap sampling removes overfitting"),
+  allow_retry = TRUE
+)
+```
+
+## The CNN: a fixed window, reused everywhere
+
+Now the same question — which part of the input does one step look at? —
+for a convolutional network.
+
+A tree picked its pixel by searching. A CNN does not search at all. The
+architecture declares in advance that a unit looks at a **3x3 patch**, and
+that the same nine weights are used at every location.
+
+```{r cnn, exercise=TRUE, fig.width=11.5, fig.height=5.2}
+dg_cnn()
+```
+
+Two consequences, and they are the whole reason CNNs work on images:
+
+1. **Weight sharing.** A stroke detector learned from strokes in the
+   top-left works in the bottom-right for free. The forest has no such
+   mechanism: pixel 351 and pixel 352 are unrelated columns to it, and it
+   must learn about each separately. That is exactly why the forest on raw
+   Chinese-numeral pixels manages only 56%.
+2. **Growing receptive field.** One 3x3 filter sees almost nothing. Stack
+   three blocks with pooling between them and a single unit at the top
+   depends on a 15x15 region of the original image. Locality early,
+   context later.
+
+The price is that locality is an *assumption*. It is right for images,
+where nearby pixels are related. It would be wrong for a table of
+unrelated clinical variables, where column 3 and column 4 have no reason
+to interact more than columns 3 and 40.
+
+## The transformer: every position, weighted by the data
+
+Before the mechanism, how the data sit. A protein of $L$ residues enters
+the model as $L$ vectors — one per position, 320 numbers each. That width is
+a design choice, not a law: it is what the authors picked for the 8M model,
+and the 650M version of the same architecture carries 1280 instead. Every
+figure below uses 320 because that is the model we will open in module 4.
+A layer does
+not pool them into a summary or reduce their number. It **replaces each of
+the $L$ vectors with a new one of the same size**, where the new vector at
+a position is assembled from the old vectors at other positions. Six
+layers means this happens six times, each time to all $L$ positions.
+
+That assembly is what "reading" means here, and it is nothing more than a
+weighted average. To rebuild position $i$, the layer takes some of
+position 1's vector, some of position 2's, and so on, with weights that sum
+to one. A weight near zero means position $i$ ignored that position; a
+large weight means it took most of its new content from there. Nothing is
+fetched or looked up, so "read from" is only a convenient name for which
+positions contributed and how much.
+
+**Attention** is the rule that sets those weights. It is worth seeing why
+that is a real choice, because a CNN also builds new values as weighted
+averages of old ones — the nine numbers of a 3x3 filter are exactly such
+weights. The difference is where the weights come from. The CNN's are
+parameters: fixed by the architecture to a small neighbourhood, learned
+once, then identical at every location and for every image. Attention
+computes its weights from the content of the vectors themselves, so they
+differ for every input and every position.
+
+This is what lets ESM-2 drop the locality assumption entirely. Every
+position may read from every other position, near or distant, and how much
+it reads is decided by what is actually there. For a protein that matters:
+to fill in a masked residue, the informative evidence may be the cysteine
+it forms a disulfide bond with, 60 positions away and adjacent only once
+the chain has folded.
+
+```{r att, exercise=TRUE, fig.width=11.5, fig.height=5}
+dg_attention(q = 6)
+```
+
+So the weights come from the data, but the recipe for computing them is
+learned. Three matrices turn each position's 320-vector into a **query**, a
+**key** and a **value** — read them as "what I am looking for", "what I
+offer" and "what I pass on if chosen". Position $i$'s query is compared
+with every position's key, one dot product each; the resulting scores are
+softmaxed into weights summing to one; and position $i$'s new vector is
+that weighted average of everyone's values.
+
+The crucial point for this session: **the attention weights are not
+parameters.** Q, K and V are parameters, fixed after training. The weights
+are recomputed for every input sequence. The model has learned *how to
+decide* what to look at, not *what* to look at. A forest's `mtry` subset
+is chosen by the RNG; a CNN's patch by the programmer; a transformer's
+subset by the data, at the moment of use.
+
+ESM-2 8M runs 20 of these in parallel per layer — 20 **heads**, each with
+its own Q, K, V on a 16-dimensional slice — and 6 layers of them. That is
+120 attention patterns per sequence. In module 4 we will find those exact
+matrices in the file on disk.
+
+### The other half of the layer
+
+Attention is only one of the two steps in a layer. After the positions
+have read from each other, each position's 320-vector is passed, on its
+own, through a small **multilayer perceptron** (MLP) — the old name for a
+fully connected feed-forward network, the kind of thing you would get from
+`nnet` or from a `torch` model built only of `nn_linear` layers. Here it is
+two layers deep: 320 numbers in, widened to 1280, a nonlinearity applied,
+then squeezed back to 320.
+
+Two details make it a strange sort of neural net. It is applied
+**position-wise**: the same weights run at every residue, independently, in
+the manner of a CNN's shared filter, and nothing crosses between positions.
+Mixing across positions is attention's entire job; the MLP's job is to do
+some processing on whatever each position has just collected. And it
+contains **more parameters than the attention it follows** — two
+320 x 1280 matrices is 819,200 numbers against attention's four 320 x 320,
+or 409,600. Two thirds of ESM-2's weights are in these plain feed-forward
+blocks, which is typical of transformers and rarely what people expect.
+
+```{r shapes, exercise=TRUE, fig.width=10.5, fig.height=5}
+dg_shapes()
+```
+
+The right-hand ladder explains something practical. The CNN deliberately
+throws position away before classifying — it ends with one vector for the
+whole image. ESM-2 never does: there is always one vector per residue.
+That is why a protein language model hands you a per-residue score *and*,
+after averaging, a whole-protein embedding.
+
+```{r q-att}
+question("A transformer is shown the same protein twice. What is the same both times?",
+  answer("Q, K and V", correct = TRUE),
+  answer("The attention weights", message = "Those are recomputed from the input every time - that is the point of attention."),
+  answer("Both", message = "Only one of them is stored in the file."),
+  answer("Neither"),
+  allow_retry = TRUE
+)
+```
+
+## Choosing the parameters
+
+Now question (b). The usual framing is "classical statistics versus deep
+learning", but the real divide is **what kind of thing θ is**.
+
+```{r params, exercise=TRUE, fig.width=10.5, fig.height=5}
+dg_params()
+```
+
+For a tree, θ is a set of **discrete choices** — this pixel, that
+threshold. You cannot differentiate "which pixel"; there is no small nudge
+to make. So fitting is search: try the candidates, keep the best, recurse,
+stop. Once a split is made it is never revisited. Growing the tree *is*
+the fitting, which is why the forest has no epochs, no learning rate and
+nothing to converge.
+
+For the CNN and ESM-2, the architecture is decided first and never
+changes. θ is a long list of **continuous numbers**, the loss is a
+differentiable function of all of them, and fitting is: compute the loss
+on a batch, get the gradient, take a small step, repeat for as long as you
+can afford. Nothing is ever final — training stops when you stop it.
+
+This explains several things at once:
+
+- why the forest has no GPU story (search is not matrix multiplication);
+- why the CNN run has a learning-rate and an epoch count to argue about,
+  and the forest has neither;
+- why `ranger` reports an OOB error for free while the CNN needs a
+  separate validation split watched over 15 epochs;
+- why ESM-2 could be trained once, by someone else, and handed to us as a
+  31 MB file of frozen numbers.
+
+## Side by side
+
+```{r compare, exercise=TRUE, fig.width=11.5, fig.height=6.2}
+dg_compare()
+```
+
+Read the middle column downward. It is the real story of the last ten
+years: the choice of *what to look at* migrated out of the programmer's
+hands and into the data. A forest's subsets come from a random number
+generator. A CNN's come from an architectural assumption made before any
+data arrives. A transformer's are computed at run time from the input
+itself.
+
+That freedom is not free, and the right-hand column is the bill —
+in parameters, and in the data needed to pin them down. The three modules
+ahead are an attempt to find out, on real problems, when it is worth
+paying.
+
+```{r q-close}
+question("Which statement is best supported by the table?",
+  answer("More parameters give better accuracy", message = "Module 4 has a 7.8M-parameter model scoring variants at AUC 0.60. Module 2 has a 95,055-parameter CNN beating a far larger forest."),
+  answer("The methods mainly differ in how the subset of the input is chosen, and larger parameter counts are the price of letting the data choose", correct = TRUE),
+  answer("Gradient descent is a better fitting method than search", message = "They solve different problems: one moves continuous numbers, the other picks discrete structure. A forest cannot be fit by gradient descent at all."),
+  allow_retry = TRUE
+)
+```
+
+**Next:** module 2 grows the forest of the first row on all ten MNIST
+digits, and starts the cost table that runs through the session.

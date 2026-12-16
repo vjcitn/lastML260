@@ -2,7 +2,7 @@
 title: "MNIST: pixels, PCA, k-means and a random forest"
 output: learnr::tutorial
 runtime: shiny_prerendered
-description: "Module 1 of 3. What we learned about MNIST with simple statistics, and what a random forest adds."
+description: "Module 2 of 4. What we learned about MNIST with simple statistics, and what a random forest adds."
 ---
 
 ```{r setup, include=FALSE}
@@ -27,7 +27,7 @@ method we did not try: a **random forest**.
 
 The question running through all three modules is **what each method
 costs**: time to train, time to predict, and how much it has to store.
-We start the table here and finish it with ESM-2 in module 3.
+We start the table here and finish it with ESM-2 in module 4.
 
 Heavy computations were run once by `inst/scripts/prep_mnist_rf.R` and saved.
 The exercises read those results, and some of them refit small versions
@@ -243,7 +243,7 @@ summary(f1$nodes_per_tree)
 f1$bytes / 1e6                    # megabytes in memory
 ```
 
-Keep these numbers for module 2. For comparison:
+Keep these numbers for module 3. For comparison:
 
 ```{r ladder, exercise=TRUE}
 data.frame(
@@ -262,5 +262,5 @@ question("The pixel forest stores about 4.8 million nodes. Which is true?",
 )
 ```
 
-**Next:** module 2 applies the same forest to the Chinese numerals and
+**Next:** module 3 applies the same forest to the Chinese numerals and
 compares it with the CNN from `run_chm()`.

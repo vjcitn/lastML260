@@ -1,12 +1,13 @@
 # lastML260
 
-Three `learnr` modules for a 60-70 minute closing session of BST 260 (2026).
-A ladder of model sizes, from ten k-means centroids to a protein language
-model, asking at each rung what the computation buys.
+Four `learnr` modules for a closing session of BST 260 (2026). A ladder of
+model sizes, from ten k-means centroids to a protein language model, asking
+at each rung what the computation buys.
 
 ```r
 R CMD INSTALL .
-Sys.setenv(ESM_PYTHON = "../esm-env/bin/python")   # module 3 only
+Sys.setenv(ESM_PYTHON = "../esm-env/bin/python")   # module 4 only
+lastML260::run_module("moving-data")
 lastML260::run_module("mnist-forest")
 lastML260::run_module("cnn-vs-forest")
 lastML260::run_module("esm2-plumbing")
@@ -16,9 +17,13 @@ lastML260::run_module("esm2-plumbing")
 
 | module | minutes | content |
 |--------|---------|---------|
+| `moving-data` | 15 | Diagrams, not results. How a forest, a CNN and a transformer each build a classifier and choose its parameters. A real depth-3 `ctree` on 3-vs-8, the four kinds of subsetting in a forest, weight sharing and receptive fields, attention and Q/K/V, and search-vs-gradient. |
 | `mnist-forest` | 20 | Pixel SDs, PCA, k-means, then a random forest on MNIST: 97.2% on the pixels, 95.7% on 50 PCs. What a forest stores. |
 | `cnn-vs-forest` | 20 | The 95,055-parameter CNN of `learnMNIST::run_chm()` against a forest on the same writer split. Parameters vs multiplications, CPU vs GPU, and why a forest on the CNN's embedding reaches 96% where a forest on pixels reaches 56%. |
 | `esm2-plumbing` | 25 | ESM-2 8M: masked residues, a scan, embeddings. Then the Hugging Face cache, `config.json`, the vocabulary, and `model.safetensors` read with `readBin()`. |
+
+Module 1 is the conceptual frame the other three instantiate; it is the one
+to cut or compress if the session has to fit in 60-70 minutes.
 
 ## Numbers the session is built on
 
@@ -34,6 +39,10 @@ All measured on an Apple M4, 10 cores, December 2026.
   CPU.
 - ESM-2 8M: 7,841,868 numbers in 114 tensors, 31.4 MB. Masked top-1 recovery
   15.6% on SERPINA1 (chance 5%), pseudo-perplexity 15.
+- Depth-3 `ctree` on 3-vs-8, 1500 training images: 7 pixels, 93.9% on the
+  1984 test images. The root threshold is 0, so the first question is only
+  "is there ink at pixel 488?", and that alone gets 87.7%. All 7 pixels lie
+  in rows 17-19, columns 6-15. Fit live in the tutorial, ~0.4 s.
 - SERPINA1 variants (EBI Proteins API): 50 pathogenic, 93 benign, 67 VUS.
   **AUC of the masked-marginal score: 0.60.** The 8M model is too small for
   variant effect prediction, and module 3 makes that the lesson rather than

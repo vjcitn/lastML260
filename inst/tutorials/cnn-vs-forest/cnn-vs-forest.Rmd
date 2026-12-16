@@ -2,7 +2,7 @@
 title: "A CNN and a forest on the same task"
 output: learnr::tutorial
 runtime: shiny_prerendered
-description: "Module 2 of 3. What 95,055 parameters buy on the Chinese numerals, and what they cost."
+description: "Module 3 of 4. What 95,055 parameters buy on the Chinese numerals, and what they cost."
 ---
 
 ```{r setup, include=FALSE}
@@ -324,12 +324,12 @@ data.frame(
   test_acc = c(rf$rf$test_acc[1], rf$rf$test_acc[3], cnn$test_acc))
 ```
 
-Two lessons to carry into module 3:
+Two lessons to carry into module 4:
 
 - The CNN stores **less** than the forest (380 KB against 96 MB) and
   predicts faster, but costs far more to train.
 - What training buys is the representation. Everything downstream is
   cheap.
 
-**Next:** module 3 goes up another two orders of magnitude, to a protein
+**Next:** module 4 goes up another two orders of magnitude, to a protein
 language model with 7.8 million parameters, and opens the file it ships in.

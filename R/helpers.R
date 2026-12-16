@@ -30,6 +30,6 @@ xo <- function(m) noquote(ifelse(m > 0, "X", "."))
 #' Launch one of the tutorials
 #' @param name "mnist-forest", "cnn-vs-forest" or "esm2-plumbing"
 #' @export
-run_module <- function(name = c("mnist-forest", "cnn-vs-forest", "esm2-plumbing")) {
+run_module <- function(name = c("moving-data", "mnist-forest", "cnn-vs-forest", "esm2-plumbing")) {
   learnr::run_tutorial(match.arg(name), package = "lastML260")
 }

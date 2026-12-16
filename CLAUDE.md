@@ -1,16 +1,21 @@
 # CLAUDE.md: lastML260
 
-Three `learnr` modules closing BST 260 (2026), 60-70 minutes, live presentation
-with optional self-compute. See `README.md` for the measured numbers and the
-prep commands; this file is about how to work on the package.
+Four `learnr` modules closing BST 260 (2026), a live presentation with optional
+self-compute. See `README.md` for the measured numbers and the prep commands;
+this file is about how to work on the package.
 
 ## Layout
 
 - `R/helpers.R`: `lml_data()`, `show_digit()`, `xo()`, `run_module()`
+- `R/diagrams.R`: the `dg_*()` figures for module 1. Base graphics only.
+  Shared visual language: grey = data given, orange = parameters chosen,
+  blue = predictions produced. Keep it.
 - `R/esm.R`: `esm_run()` (subprocess), `hf_model_dir()`, `st_header()`, `st_tensor()`
 - `inst/python/esm_score.py`: the scorer, copied from `../esm_score.py`
 - `inst/scripts/prep_*.R`: write `inst/extdata/*.rds`; reinstall afterwards
-- `inst/tutorials/{mnist-forest,cnn-vs-forest,esm2-plumbing}/`
+- `inst/tutorials/{moving-data,mnist-forest,cnn-vs-forest,esm2-plumbing}/`
+  in presentation order; the modules cross-reference each other by number,
+  so renumbering means grepping for "module N".
 
 Scripts and tutorials use the *installed* package, so `R CMD INSTALL .` after
 every edit.
@@ -36,6 +41,15 @@ every edit.
   effect.
 - Chinese glyphs in plot titles fail without a suitable font; title with
   `px$meta$value` instead.
+- Greek theta in the module 1 diagrams renders correctly on the `png` device,
+  which is what learnr uses, but produces "conversion failure ... mbcsToSbcs"
+  warnings and tofu on `pdf()`. Harmless for the tutorials; do not knit those
+  figures to PDF.
+- Module 1 fits its `ctree` live in the setup chunk (~0.4 s) rather than
+  precomputing it, so the inline numbers in the text are never stale. Every
+  figure caption that describes WHERE something is was checked against the
+  rendered image: an earlier draft confidently placed the tree's pixels in
+  the 8's upper loop when they are in the lower one.
 
 ## The teaching line
 
@@ -67,7 +81,7 @@ Rscript check_ex.R  inst/tutorials/<m>/<m>.Rmd   # expect errors ONLY on the TO 
 Rscript check_sol.R inst/tutorials/<m>/<m>.Rmd   # all must print a value
 ```
 
-Current state: 53 exercises, 4 intentional blanks, all solutions verified.
+Current state: 65 exercises, 4 intentional blanks, all solutions verified.
 
 ## Not done
 
