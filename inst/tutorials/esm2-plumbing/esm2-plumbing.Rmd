@@ -73,15 +73,84 @@ e$model
 head(var)
 ```
 
+## What a protein looks like to the model
+
+A protein is a chain. Each link is an **amino acid residue**, and there
+are 20 kinds, each written as one letter. "Residue 366" means the 366th
+link counting from one end. So a protein, to this model, is simply a
+string in a 20-letter alphabet, a few hundred characters long.
+
+That is the whole input. **No structure, no 3-d coordinates, no
+function annotation.** This is what separates ESM-2 from AlphaFold,
+which predicts the folded shape: ESM-2 only ever sees sequences.
+
+```{r chain, exercise=TRUE, exercise.lines=24, fig.width=9, fig.height=5}
+n <- 14; hide <- 11
+aa <- strsplit(e$insulin, "")[[1]][1:n]
+layout(matrix(1:2, 2), heights = c(1, 1.3))
+par(mar = c(2.5, 2, 2.5, 1))
+plot(0, type = "n", xlim = c(0.3, n + 0.7), ylim = c(-0.9, 1.1), axes = FALSE,
+     xlab = "", ylab = "", main = "Insulin (P01308), first 14 of 110 residues")
+segments(1:(n - 1), 0, 2:n, 0, lwd = 2, col = "grey50")
+symbols(1:n, rep(0, n), circles = rep(0.36, n), inches = FALSE, add = TRUE,
+        bg = ifelse(1:n == hide, "white", "grey92"), fg = "grey40")
+text(1:n, 0, ifelse(1:n == hide, "?", aa), font = 2, cex = 1.1,
+     col = ifelse(1:n == hide, "firebrick", "black"))
+text(1:n, -0.62, 1:n, cex = 0.75, col = "grey35")
+text(0.45, 0.72, "N-terminus", cex = 0.8, adj = 0, col = "grey25")
+text(n + 0.55, 0.72, "C-terminus", cex = 0.8, adj = 1, col = "grey25")
+par(mar = c(4, 4, 2.5, 1))
+pr <- exp(scan[hide, ]); pr <- pr / sum(pr)
+barplot(pr, names.arg = AAS, las = 1, border = NA, ylab = "P(residue | the rest)",
+        col = ifelse(AAS == aa[hide], "firebrick", "grey80"),
+        main = sprintf("Hide residue %d; the model's answer", hide))
+```
+
+The model puts about `r round(exp(scan[11, "L"]) / sum(exp(scan[11, ])), 2)`
+on the residue that is really there. This is one of the positions it is
+*most* sure about, and it sits in a run of hydrophobic residues that is
+easy to guess. Most positions are far flatter, as we will measure.
+
+### Where the model's knowledge comes from
+
+Nothing here was measured in a laboratory for this tutorial. The chain of
+supply is:
+
+1. **Experiment.** Genomes are sequenced; protein-coding stretches of DNA
+   are translated, three bases to one residue, into amino acid sequences.
+   Comparatively few proteins are sequenced directly (mass spectrometry,
+   Edman degradation); the great majority of known sequences are read off
+   DNA.
+2. **Curation.** UniProt collects them, removes redundancy, and adds
+   names, variants and literature. We pulled our sequences from it live.
+3. **Training.** ESM-2 was trained on **UniRef50**, roughly 60 million
+   sequences clustered so that no two are more than 50% identical. The
+   task was exactly the one in the figure: hide about 15% of the residues
+   and predict them. The only signal is which residues co-occur in which
+   contexts, across evolution.
+4. **Us.** We download the finished weights and run them forward. No
+   training happens on your laptop.
+
+The model therefore encodes something like *what evolution tolerates*. A
+residue it finds implausible is one rarely seen in that context in any
+organism. That is a statement about evolutionary constraint, **not** a
+measurement of what a substitution does to a patient.
+
+```{r q-source}
+question("ESM-2 was trained only on amino acid sequences. Which of these can it therefore NOT be said to have learned directly?",
+  answer("Which residues tend to appear in similar contexts"),
+  answer("The three-dimensional coordinates of a folded protein, as measured by X-ray crystallography", correct = TRUE),
+  answer("That some positions in a protein vary freely and others almost never change"),
+  allow_retry = TRUE
+)
+```
+
 ## Masked residue prediction
 
-Hide one residue and ask the model what belongs there, given the rest of
-the protein. The model returns a probability for each of the 20 amino
-acids.
-
-Our protein is **alpha-1-antitrypsin** (SERPINA1, UniProt P01009), 418
-residues. Its best known variant is **PiZ, E366K**, which causes
-alpha-1-antitrypsin deficiency.
+Now the same operation on a protein with clinical annotation:
+**alpha-1-antitrypsin** (SERPINA1, UniProt P01009), 418 residues. Its
+best known variant is **PiZ, E366K**, a single substitution at residue
+366 that causes alpha-1-antitrypsin deficiency.
 
 ```{r piz, exercise=TRUE, fig.width=8, fig.height=4}
 z <- e$pi_z$lp               # 20 log-probabilities at position 366
